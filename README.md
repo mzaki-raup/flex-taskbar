@@ -1849,4 +1849,4 @@ and nothing is requested unless you pick *Check for updates…* yourself.
 
 ## License
 
-TBD.
+[MIT](LICENSE).
