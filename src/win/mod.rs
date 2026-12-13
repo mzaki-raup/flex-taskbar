@@ -114,6 +114,7 @@ pub fn run() -> i32 {
             signal_running(args.command.unwrap_or(Command::Manage));
             return EXIT_CLEAN;
         }
+        supervisor::log_panics();
         return app::run(&args);
     }
 
