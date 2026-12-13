@@ -930,6 +930,9 @@ supervisor starts the actual launcher as a second process and watches it:
 - If the launcher exits for any reason other than you choosing *Exit*, the
   supervisor logs it to `crash.log` and starts it again within a few seconds.
   A tray notification then tells you it was restarted.
+- When the crash is a bug in FlexTaskbar itself (a Rust panic), the launcher
+  first writes what went wrong and the source file and line to `crash.log`,
+  so a report can point at the cause.
 - If the launcher stops responding for about a minute, it is ended and
   restarted the same way.
 - If it crashes 5 times within 2 minutes, the supervisor stops trying and shows

@@ -156,6 +156,24 @@ fn watch(child: &mut Child) -> Exit {
     }
 }
 
+/// Writes a panic's message and where it happened to the crash log. The
+/// release build aborts on panic and has no console, so without this a crash
+/// only leaves its exit code behind.
+pub fn log_panics() {
+    std::panic::set_hook(Box::new(|info| {
+        let place = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
+        let what = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "(no message)".into());
+        let thread = std::thread::current();
+        let thread = thread.name().unwrap_or("unnamed thread");
+        log(&format!("worker panicked on {thread}{place}: {what}"));
+    }));
+}
+
 pub fn log(message: &str) {
     let path = paths::get().crash_log();
     // Keep the log from growing without bound.
