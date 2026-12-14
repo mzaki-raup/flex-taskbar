@@ -210,6 +210,9 @@ fn scan_apps_folder() -> Result<Vec<ShellApp>> {
     }
     let mut seen = std::collections::HashSet::new();
     out.retain(|a| seen.insert(a.parsing_name.clone()));
+    // Shortcuts left behind by an uninstaller, or to programs deleted since.
+    let exists = |p: &str| Path::new(p).try_exists().ok();
+    out.retain(|a| !a.target.as_deref().is_some_and(|t| crate::appkind::is_leftover(t, exists)));
     Ok(out)
 }
 
