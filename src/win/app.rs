@@ -728,8 +728,7 @@ pub fn refill_smart(new_list: bool) -> bool {
         }
         let facts: Vec<crate::smart::Facts> = s
             .catalog
-            .apps
-            .iter()
+            .listed()
             .map(|a| crate::smart::Facts {
                 id: &a.id,
                 name: &a.name,

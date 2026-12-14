@@ -331,18 +331,19 @@ fn refilter() {
         };
         let make = |id: &str, name: &str| Row { id: id.to_string(), name: wide(name), detail: wide(&detail(id)) };
 
-        let apps = &s.catalog.apps;
+        let apps: Vec<_> = s.catalog.listed().collect();
         if query.trim().is_empty() {
             let mut rows: Vec<Row> = Vec::with_capacity(apps.len());
             let mut seen = std::collections::HashSet::new();
             for id in &s.cfg.recents {
                 if let Some(a) = s.catalog.get(id)
+                    && !a.missing
                     && seen.insert(a.id.clone())
                 {
                     rows.push(make(&a.id, &a.name));
                 }
             }
-            for a in apps {
+            for a in &apps {
                 if !seen.contains(&a.id) {
                     rows.push(make(&a.id, &a.name));
                 }

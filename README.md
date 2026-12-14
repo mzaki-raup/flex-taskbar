@@ -260,7 +260,15 @@ winget, Chocolatey, UniGetUI and Chrome/Edge web apps put their shortcuts),
 `%LOCALAPPDATA%\Packages` (every Store app gets a folder there) and the package
 managers' folders above. A few seconds after the last change, once the
 installer has finished, the list is rescanned, so a new app or web app appears
-in *All*, search and the Manage window without doing anything. Folders that
+in *All*, search and the Manage window without doing anything, and one you
+uninstalled or deleted leaves them. That includes a Start Menu shortcut its
+uninstaller left behind, which Windows' own list still shows: an entry whose
+program is no longer on a drive that is there is dropped (one on an unplugged
+drive or a network share stays). Custom apps work the same way: one whose
+program, folder or Store app is gone is left out of *All*, search and the smart
+categories. It is kept, so it comes back with its categories and settings if
+you reinstall the program in the same place. In the Manage window's *All apps*
+list it reads *(program not found)*, so you can delete it there. Folders that
 appear later (a package manager installed after FlexTaskbar started) are
 picked up within a few minutes. Turn it off with *Rescan when apps are
 installed or removed* on the Manage window's *Apps and settings* card.

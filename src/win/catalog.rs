@@ -60,6 +60,11 @@ pub struct AppEntry {
     /// A custom app whose target is a folder: on the bar it opens as a
     /// flyout listing the folder (see `folders`).
     pub folder: Option<std::path::PathBuf>,
+    /// A custom app whose program is gone (uninstalled or deleted): kept so
+    /// its categories and settings survive a reinstall, and so it can be
+    /// deleted in the Manage window, but left out of *All*, search and the
+    /// smart categories.
+    pub missing: bool,
 }
 
 #[derive(Default)]
@@ -93,18 +98,24 @@ impl Catalog {
                     running::app_keys(Some(&s.parsing_name), s.target.as_deref())
                 },
                 folder: None,
+                missing: false,
             });
         }
+        // Only the Apps folder names apps by id (not the Start Menu fallback).
+        let listed: HashSet<String> = shell.iter().filter(|s| !s.file).map(|s| s.parsing_name.to_lowercase()).collect();
+        let exists = |p: &str| Path::new(p).try_exists().ok();
         for c in custom {
+            let target = super::launch::expand(c.target.trim());
             apps.push(AppEntry {
                 id: c.id.clone(),
                 name: crate::folders::plain_text(&c.name),
                 file_hint: file_hint(&c.target),
                 kind: appkind::classify_custom(&c.target, &c.args),
                 source: Source::Custom,
-                keys: running::target_keys(&super::launch::expand(c.target.trim()), &c.args),
+                keys: running::target_keys(&target, &c.args),
+                missing: missing_custom(&target, &listed, exists),
                 folder: {
-                    let target = std::path::PathBuf::from(super::launch::expand(c.target.trim()));
+                    let target = std::path::PathBuf::from(&target);
                     // A share that is offline counts as not a folder for now
                     // rather than holding up the app list.
                     let wait = std::time::Duration::from_millis(300);
@@ -122,6 +133,25 @@ impl Catalog {
 
     pub fn get(&self, id: &str) -> Option<&AppEntry> {
         self.index.get(id).map(|&i| &self.apps[i])
+    }
+
+    /// The apps *All*, search and the smart categories list: all but custom
+    /// apps whose program is gone.
+    pub fn listed(&self) -> impl Iterator<Item = &AppEntry> {
+        self.apps.iter().filter(|a| !a.missing)
+    }
+}
+
+/// Whether a custom app's (expanded) target is gone: a program or folder
+/// that no longer exists (see `appkind::is_leftover`), or an Apps folder app
+/// (`shell:AppsFolder\<id>`) that the last scan didn't find.
+fn missing_custom(target: &str, listed: &HashSet<String>, exists: impl Fn(&str) -> Option<bool>) -> bool {
+    const APPS: &str = "shell:appsfolder\\";
+    let lower = target.to_lowercase();
+    match lower.strip_prefix(APPS) {
+        // No scan yet (an empty list): nothing to judge by.
+        Some(id) => !listed.is_empty() && !listed.contains(id.trim()),
+        None => appkind::is_leftover(target, exists),
     }
 }
 
@@ -210,6 +240,9 @@ fn scan_apps_folder() -> Result<Vec<ShellApp>> {
     }
     let mut seen = std::collections::HashSet::new();
     out.retain(|a| seen.insert(a.parsing_name.clone()));
+    // Shortcuts left behind by an uninstaller, or to programs deleted since.
+    let exists = |p: &str| Path::new(p).try_exists().ok();
+    out.retain(|a| !a.target.as_deref().is_some_and(|t| crate::appkind::is_leftover(t, exists)));
     Ok(out)
 }
 
@@ -292,5 +325,22 @@ pub fn save_cache(path: &Path, apps: &[ShellApp]) {
         if std::fs::write(&tmp, json).is_ok() {
             let _ = std::fs::rename(&tmp, path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_apps_whose_program_is_gone() {
+        let listed: HashSet<String> = ["microsoft.windowsnotepad_8wekyb3d8bbwe!app".to_string()].into();
+        let exists = |p: &str| Some(p == "C:\\" || p == "C:\\Apps\\here.exe");
+        assert!(!missing_custom("C:\\Apps\\here.exe", &listed, exists));
+        assert!(missing_custom("C:\\Apps\\gone.exe", &listed, exists));
+        assert!(!missing_custom("shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", &listed, exists));
+        assert!(missing_custom("shell:AppsFolder\\www.netflix.com-812C6577_9z9gsj9qebszy!App", &listed, exists));
+        // Before the first scan there is nothing to judge an Apps folder id by.
+        assert!(!missing_custom("shell:AppsFolder\\anything!App", &HashSet::new(), exists));
     }
 }

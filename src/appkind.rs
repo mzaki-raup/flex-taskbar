@@ -108,9 +108,46 @@ pub fn classify_custom(target: &str, args: &str) -> AppKind {
     }
 }
 
+/// Whether an Apps folder entry is a leftover: a shortcut that an uninstaller
+/// left behind, or one to a program that was deleted, so its `target` is gone.
+/// Windows still lists such shortcuts, so they are dropped here. Only a plain
+/// local path is judged, and only while its drive is there: an unplugged drive
+/// or a network share keeps its apps. A packaged app's folder (`WindowsApps`)
+/// can't be looked into, and the system removes those entries itself.
+/// `exists` answers `None` when it can't tell (access denied), which keeps the app.
+pub fn is_leftover(target: &str, exists: impl Fn(&str) -> Option<bool>) -> bool {
+    let b = target.as_bytes();
+    let local = b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    if !local || target.contains('%') || target.to_ascii_lowercase().contains("\\windowsapps\\") {
+        return false;
+    }
+    exists(&target[..3]) == Some(true) && exists(target) == Some(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leftover_shortcuts() {
+        // C: and its programs are there, D: isn't plugged in.
+        let present = ["C:\\", "C:\\Program Files\\App\\app.exe"];
+        let exists = |p: &str| if p.starts_with("D:") { None } else { Some(present.contains(&p)) };
+        assert!(!is_leftover("C:\\Program Files\\App\\app.exe", exists));
+        assert!(is_leftover("C:\\Program Files\\JetBrains\\IntelliJ IDEA 2024.1.4\\bin\\idea64.exe", exists));
+        // Not judged: another drive that isn't there, shares, unexpanded
+        // variables, packaged apps' folders, and anything that can't be read.
+        assert!(!is_leftover("D:\\Tools\\tool.exe", exists));
+        assert!(!is_leftover("E:\\Tools\\tool.exe", exists));
+        assert!(!is_leftover("\\\\server\\share\\tool.exe", exists));
+        assert!(!is_leftover("%ProgramFiles%\\Gone\\gone.exe", exists));
+        assert!(!is_leftover(
+            "C:\\Program Files\\WindowsApps\\Claude_1.0.0.0_x64__pzs8sxrjxfjjc\\app\\claude.exe",
+            exists
+        ));
+        assert!(!is_leftover("C:\\Locked\\app.exe", |p| if p == "C:\\" { Some(true) } else { None }));
+        assert!(!is_leftover("", exists));
+    }
 
     #[test]
     fn store_apps() {
