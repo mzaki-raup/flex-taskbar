@@ -1696,7 +1696,8 @@ fn render_at(index: usize) {
             && let Some(slot) = s.layout.items.first()
         {
             // The dragged button follows the pointer.
-            let start = (p - m as i32 - slot.w / 2).clamp(s.layout.bar.x, s.layout.bar.right() - slot.w);
+            // Not `clamp`, which panics if the bar is narrower than a button.
+            let start = (p - m as i32 - slot.w / 2).min(s.layout.bar.right() - slot.w).max(s.layout.bar.x);
             let rc = slot_rect(s, Slot { x: start, w: slot.w });
             let (x, y, w, h) = cell(&rc);
             cv.fill_round_rect(x, y, w, h, r4, c.pressed);

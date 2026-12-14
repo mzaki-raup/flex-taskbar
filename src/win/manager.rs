@@ -449,6 +449,11 @@ fn layout() {
     unsafe {
         let _ = GetClientRect(h, &mut rc);
     }
+    // Minimized, the window has no client area: there is nothing to lay out,
+    // and the sizes below would come out negative.
+    if rc.right <= 0 || rc.bottom <= 0 {
+        return;
+    }
     let pm = panel::metrics(dpi);
     let (gap, bh, lh, pitch) = (s(6), s(28), s(20), s(32));
     let col_w = (rc.right - 2 * pm.margin - 2 * pm.gap) / 3;
@@ -551,7 +556,9 @@ fn layout() {
     row(&[BACKUP, RESTORE], ix[1], line(3), inner_w);
     // Which version this is, and whether there is a newer one, on the row
     // under the settings: the label on the left, its button at the end.
-    let update_w = widths(&[UPDATE]).iter().sum::<i32>().clamp(s(110), inner_w);
+    // Not `clamp`: it panics when the window is so narrow that `inner_w` is
+    // below the minimum (or negative).
+    let update_w = widths(&[UPDATE]).iter().sum::<i32>().max(s(110)).min(inner_w).max(0);
     place(LBL_VERSION, ix[1], line(4) + s(6), (inner_w - update_w - gap).max(0), lh);
     place(UPDATE, ix[1] + inner_w - update_w, line(4), update_w, bh);
     let lw = s(70);
