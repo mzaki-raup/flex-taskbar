@@ -61,10 +61,18 @@ pub fn run(args: &Args) -> i32 {
         }
         first = false;
 
-        let mut child = match cmd.spawn() {
+        let mut child = match spawn(&mut cmd) {
             Ok(c) => c,
             Err(e) => {
                 log(&format!("could not start worker: {e}"));
+                let text = ui::wide(&format!(
+                    "FlexTaskbar couldn't start {}:\n\n{e}\n\nStart it again in a moment.",
+                    paths::get().exe.display()
+                ));
+                let title = ui::wide("FlexTaskbar");
+                unsafe {
+                    MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONERROR);
+                }
                 return 1;
             }
         };
@@ -120,6 +128,37 @@ pub fn run(args: &Args) -> i32 {
         // Back off a little on repeated crashes: 0.5 s, 1 s, 2 s, 4 s.
         let delay = Duration::from_millis(500 << (crashes.len() - 1).min(3));
         std::thread::sleep(delay);
+    }
+}
+
+/// How long to keep trying to start the worker before giving up.
+const SPAWN_PATIENCE: Duration = Duration::from_secs(30);
+
+/// Starts the worker, trying again for a while when Windows refuses. Right
+/// after an update the program file is brand new, and an antivirus scan
+/// (Defender on Windows 10 especially) can hold it for a few seconds, so
+/// the first attempt fails with "being used by another process" or
+/// "access denied".
+fn spawn(cmd: &mut std::process::Command) -> std::io::Result<Child> {
+    let start = Instant::now();
+    let mut logged = false;
+    loop {
+        match cmd.spawn() {
+            Ok(child) => {
+                if logged {
+                    log("worker started after waiting for the program file");
+                }
+                return Ok(child);
+            }
+            Err(e) if start.elapsed() < SPAWN_PATIENCE => {
+                if !logged {
+                    log(&format!("could not start worker yet, trying again: {e}"));
+                    logged = true;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 

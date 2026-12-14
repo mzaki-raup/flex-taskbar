@@ -32,7 +32,7 @@ mod ui;
 mod update;
 mod watch;
 
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, FindWindowW, PostMessageW};
 use windows::core::PCWSTR;
@@ -110,7 +110,23 @@ pub fn run() -> i32 {
     if args.worker || args.no_supervisor {
         // The worker owns its own mutex too, so `--no-supervisor` can't start a
         // second copy next to a supervised one.
-        if !acquire_mutex("Local\\FlexTaskbar.Worker") {
+        // Started by the supervisor right after a restart, the worker before
+        // it may not quite have gone: give it a few seconds.
+        let patience = if args.worker { 50 } else { 1 };
+        let mut got = false;
+        for i in 0..patience {
+            if acquire_mutex("Local\\FlexTaskbar.Worker") {
+                got = true;
+                break;
+            }
+            if i + 1 < patience {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        if !got {
+            if args.worker {
+                supervisor::log("another FlexTaskbar is already running; this one is closing");
+            }
             signal_running(args.command.unwrap_or(Command::Manage));
             return EXIT_CLEAN;
         }
@@ -140,9 +156,15 @@ fn acquire_mutex(name: &str) -> bool {
     match unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) } {
         Ok(handle) => {
             let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+            if existed {
+                // Not ours: holding on would keep the mutex alive after its
+                // owner exits, and asking again would never succeed.
+                let _ = unsafe { CloseHandle(handle) };
+                return false;
+            }
             // Intentionally leaked: the OS releases it when the process exits.
             let _: HANDLE = handle;
-            !existed
+            true
         }
         Err(_) => true, // can't tell; don't block startup
     }

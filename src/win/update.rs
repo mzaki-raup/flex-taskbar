@@ -49,7 +49,10 @@ const CHECK_EVERY: u64 = 24 * 60 * 60;
 const MAX_JSON: usize = 1 << 20;
 /// Nor should the program be (it is a few megabytes).
 const MAX_EXE: usize = 128 << 20;
-/// The name the running program is renamed to while it is replaced.
+/// The name the running program is renamed to while it is replaced. A
+/// second update in the same session finds the first one's still in use (the
+/// supervisor runs from it until you log off), so it gets a numbered name:
+/// `FlexTaskbar.old-2.exe`, and so on.
 const OLD_EXE: &str = "FlexTaskbar.old.exe";
 
 /// Who wanted the check, which decides what it says when there is nothing to
@@ -92,9 +95,37 @@ pub enum Event {
 /// Deletes the program the last update replaced. Called at startup, by which
 /// time nothing is running from it any more.
 pub fn clean_leftovers() {
-    if let Some(dir) = paths::get().exe.parent() {
-        let _ = std::fs::remove_file(dir.join(OLD_EXE));
+    let Some(dir) = paths::get().exe.parent() else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        if is_leftover_name(&e.file_name().to_string_lossy()) {
+            // One the supervisor still runs from stays until the next start.
+            let _ = std::fs::remove_file(e.path());
+        }
     }
+}
+
+/// `FlexTaskbar.old.exe` or `FlexTaskbar.old-<n>.exe`.
+fn is_leftover_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == OLD_EXE.to_ascii_lowercase()
+        || lower
+            .strip_prefix("flextaskbar.old-")
+            .and_then(|r| r.strip_suffix(".exe"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Where to move the running program aside to: the first of
+/// `FlexTaskbar.old.exe`, `FlexTaskbar.old-2.exe`… that is free or can be
+/// cleared (an earlier one may still be running the supervisor).
+fn aside_path(dir: &Path) -> PathBuf {
+    for n in 1..100 {
+        let p = if n == 1 { dir.join(OLD_EXE) } else { dir.join(format!("FlexTaskbar.old-{n}.exe")) };
+        if !p.exists() || std::fs::remove_file(&p).is_ok() {
+            return p;
+        }
+    }
+    dir.join(OLD_EXE)
 }
 
 thread_local! {
@@ -335,9 +366,8 @@ fn downloaded(update: Update, result: Result<PathBuf, String>) {
 fn install(new: &Path) -> Result<(), String> {
     let exe = &paths::get().exe;
     let dir = exe.parent().ok_or("the program isn't in a folder")?;
-    let aside = dir.join(OLD_EXE);
     // A leftover from an earlier update would block the rename.
-    let _ = std::fs::remove_file(&aside);
+    let aside = aside_path(dir);
     std::fs::rename(exe, &aside).map_err(|e| format!("{} couldn't be moved aside: {e}", exe.display()))?;
     match std::fs::copy(new, exe) {
         Ok(_) => {
@@ -620,6 +650,17 @@ mod tests {
             Ok(given) if !given.is_empty() => assert_eq!(RELEASES_API, given, "built with a stale feed"),
             _ => assert!(RELEASES_API.contains("git.zacx.net"), "{RELEASES_API}"),
         }
+    }
+
+    #[test]
+    fn leftover_names() {
+        assert!(is_leftover_name("FlexTaskbar.old.exe"));
+        assert!(is_leftover_name("flextaskbar.OLD-2.exe"));
+        assert!(is_leftover_name("FlexTaskbar.old-17.exe"));
+        assert!(!is_leftover_name("FlexTaskbar.exe"));
+        assert!(!is_leftover_name("FlexTaskbar.old-.exe"));
+        assert!(!is_leftover_name("FlexTaskbar.old-x.exe"));
+        assert!(!is_leftover_name("FlexTaskbar.old.exe.bak"));
     }
 
     #[test]

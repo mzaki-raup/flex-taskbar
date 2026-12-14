@@ -1003,7 +1003,13 @@ FlexTaskbar can replace itself with a newer release.
   one takes its name, and FlexTaskbar restarts (the supervisor starts the new
   program straight away). If anything fails the old name is put back, so there
   is never a moment without a working program. The leftover `.old.exe` is
-  deleted on the next start.
+  deleted on the next start. The supervisor keeps running from it until then,
+  so a second update in the same session moves the program to
+  `FlexTaskbar.old-2.exe` instead. A freshly written program is often held for a few
+  seconds by an antivirus scan (Defender on Windows 10 especially), so the
+  supervisor keeps trying to start it for up to 30 seconds, logging the wait in
+  `crash.log`. If it still can't start the program, it says so in a message
+  instead of quietly stopping.
 - **Without a supervisor** (`--no-supervisor`), the update is installed and
   FlexTaskbar tells you to start it again yourself.
 
