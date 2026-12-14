@@ -2002,8 +2002,12 @@ unsafe fn on_notify(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRE
                 && !di.item.pszText.is_null()
                 && di.item.cchTextMax > 0
             {
-                let (name, kind) =
-                    app::with(|s| s.catalog.get(&app_id).map(|a| (a.name.clone(), a.kind.label()))).unwrap_or_default();
+                let (name, kind) = app::with(|s| {
+                    let label =
+                        |a: &super::catalog::AppEntry| if a.missing { "Program not found" } else { a.kind.label() };
+                    s.catalog.get(&app_id).map(|a| (a.name.clone(), label(a)))
+                })
+                .unwrap_or_default();
                 let text = wide(&if kind.is_empty() { name } else { format!("{name}  ({})", kind.to_lowercase()) });
                 let n = text.len().min(di.item.cchTextMax as usize);
                 unsafe {

@@ -184,7 +184,7 @@ impl Builder {
 
     fn all_apps(&mut self, s: &app::State) -> HMENU {
         let menu = Self::popup();
-        let apps = &s.catalog.apps;
+        let apps: Vec<_> = s.catalog.listed().collect();
         if apps.is_empty() {
             let text = if s.scanning { "Scanning…" } else { "(no apps found)" };
             self.item(menu, text, 0, None, None, MFS_DISABLED);

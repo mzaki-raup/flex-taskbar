@@ -1578,7 +1578,7 @@ fn all_lines(s: &app::State) -> (Vec<AllLine>, (usize, usize)) {
     let roots: Vec<(u64, String)> = s.cfg.categories.iter().map(|c| (c.id, c.name.clone())).collect();
     let in_root: Vec<(u64, std::collections::HashSet<String>)> =
         s.cfg.categories.iter().map(|c| (c.id, crate::tree::subtree_apps(c).into_iter().collect())).collect();
-    let apps = &s.catalog.apps;
+    let apps: Vec<_> = s.catalog.listed().collect();
     let entries: Vec<Entry> = apps
         .iter()
         .map(|a| Entry {
