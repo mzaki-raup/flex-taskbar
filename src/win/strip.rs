@@ -45,23 +45,25 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
     PAINTSTRUCT,
 };
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::Shell::{
-    ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETTASKBARPOS, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
-    ABN_FULLSCREENAPP, ABN_POSCHANGED, ABN_STATECHANGE, APPBARDATA, DragAcceptFiles, DragFinish, DragQueryFileW, HDROP,
-    SHAppBarMessage,
+    ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE, ABM_GETTASKBARPOS, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE,
+    ABM_SETPOS, ABN_FULLSCREENAPP, ABN_POSCHANGED, ABN_STATECHANGE, ABS_AUTOHIDE, APPBARDATA, DragAcceptFiles,
+    DragFinish, DragQueryFileW, HDROP, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GWL_STYLE, GetClassNameW,
-    GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-    HWND_TOPMOST, InsertMenuW, IsIconic, IsWindowVisible, KillTimer, MA_NOACTIVATE, MF_BYPOSITION, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW, SM_CXDRAG, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, TRACK_POPUP_MENU_FLAGS, TrackPopupMenuEx, WINDOW_EX_STYLE, WM_APP,
-    WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETOBJECT, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CAPTION,
+    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, EVENT_OBJECT_LOCATIONCHANGE,
+    FindWindowExW, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongW,
+    GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, InsertMenuW, IsIconic, IsWindowVisible, KillTimer,
+    MA_NOACTIVATE, MF_BYPOSITION, MF_GRAYED, MF_SEPARATOR, MF_STRING, OBJID_WINDOW, PostMessageW, RegisterClassW,
+    SM_CXDRAG, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN,
+    TRACK_POPUP_MENU_FLAGS, TrackPopupMenuEx, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CAPTURECHANGED,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETOBJECT, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CAPTION,
     WS_EX_ACCEPTFILES, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{PCWSTR, w};
@@ -154,6 +156,11 @@ struct Strip {
     /// is not auto-hide: it happens whatever *Auto-hide* is set to, and the
     /// window is gone rather than slid aside (see [`fullscreen_check`]).
     full_screen: bool,
+    /// Auto-hiding on the same edge as a Windows taskbar that hides itself:
+    /// that taskbar's window and thickness. The bar then stays clear of the
+    /// edge, so the taskbar can still be brought up, and shows and hides
+    /// with it (see [`taskbar_moved`]). `None` otherwise.
+    beside: Option<(HWND, i32)>,
     /// An app dragged out of a flyout is over the bar: where it would go.
     incoming: Option<striplayout::DropOn>,
 }
@@ -441,6 +448,7 @@ fn create_on(screen: &crate::monitors::Screen) {
         hide_last: std::time::Instant::now(),
         menu_up: false,
         full_screen: false,
+        beside: None,
     };
     let index = STRIPS.with(|s| {
         let mut b = s.borrow_mut();
@@ -487,6 +495,145 @@ fn discard(s: Strip) {
 
 fn auto_hide_on_at(index: usize) -> bool {
     read_at(index, |s| s.look.auto_hide != AutoHide::Off).unwrap_or(false)
+}
+
+// ------------------------------------------- beside a hiding Windows taskbar
+//
+// Two bars auto-hiding on the same edge would fight over it: ours, topmost
+// and with a line at the very edge, took every pointer meant for the Windows
+// taskbar, which could then never be brought up. So when the Windows taskbar
+// on a bar's monitor hides itself on the same edge, the bar keeps clear of
+// the edge: it sits where the taskbar ends, appears when Windows brings the
+// taskbar up, and goes again with it. Windows has no supported way to bring
+// its hidden taskbar up, so it is always that way round.
+
+/// The Windows taskbar on the monitor at `mon`, if it is set to hide itself:
+/// its window, and where it is.
+fn hiding_taskbar_on(mon: RECT) -> Option<(HWND, autohide::Taskbar)> {
+    let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, ..Default::default() };
+    let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut abd) } as u32;
+    if state & ABS_AUTOHIDE == 0 {
+        return None;
+    }
+    for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+        let mut after: Option<HWND> = None;
+        while let Ok(h) = unsafe { FindWindowExW(None, after, class, PCWSTR::null()) } {
+            if let Some(tb) = taskbar_state(h, mon) {
+                return Some((h, tb));
+            }
+            after = Some(h);
+        }
+    }
+    None
+}
+
+/// Where taskbar window `h` is, read against the monitor at `mon`.
+fn taskbar_state(h: HWND, mon: RECT) -> Option<autohide::Taskbar> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(h, &mut r) }.ok()?;
+    autohide::taskbar_on(rect_tuple(r), rect_tuple(mon))
+}
+
+/// `r` with `by` pixels taken off its `edge` side.
+fn inset(r: RECT, edge: Edge, by: i32) -> RECT {
+    match edge {
+        Edge::Bottom => RECT { bottom: r.bottom - by, ..r },
+        Edge::Top => RECT { top: r.top + by, ..r },
+        Edge::Left => RECT { left: r.left + by, ..r },
+        Edge::Right => RECT { right: r.right - by, ..r },
+    }
+}
+
+thread_local! {
+    /// The hook watching the taskbars move, and Explorer's process it
+    /// watches (a new Explorer is a new process, so a new hook).
+    static TASKBAR_HOOK: Cell<Option<(HWINEVENTHOOK, u32)>> = const { Cell::new(None) };
+}
+
+/// Watches the Windows taskbars move while any bar sits beside one, and
+/// stops when none does. Called whenever a bar is placed.
+fn watch_taskbars() {
+    let taskbar = (0..count()).find_map(|i| read_at(i, |s| s.beside.map(|(t, _)| t)).flatten());
+    let pid = taskbar.map(|t| {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(t, Some(&mut pid)) };
+        pid
+    });
+    let current = TASKBAR_HOOK.with(|h| h.get());
+    if current.map(|(_, p)| p) == pid {
+        return;
+    }
+    if let Some((hook, _)) = current {
+        unsafe {
+            let _ = UnhookWinEvent(hook);
+        }
+    }
+    let new = pid.filter(|&p| p != 0).and_then(|pid| {
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_LOCATIONCHANGE,
+                EVENT_OBJECT_LOCATIONCHANGE,
+                None,
+                Some(taskbar_event),
+                pid,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        (!hook.is_invalid()).then_some((hook, pid))
+    });
+    TASKBAR_HOOK.with(|h| h.set(new));
+}
+
+/// Something in Explorer moved. Arrives on this thread, through its message
+/// loop (`WINEVENT_OUTOFCONTEXT`).
+unsafe extern "system" fn taskbar_event(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if id_object == OBJID_WINDOW.0 {
+        taskbar_moved(hwnd);
+    }
+}
+
+/// A window moved: if it is a taskbar a bar sits beside, the bar comes up
+/// with it, or goes once it has gone (after the usual delay, and not while
+/// the bar is in use).
+fn taskbar_moved(hwnd: HWND) {
+    for_each(|i| {
+        let Some((h, mon)) = read_at(i, |s| s.beside.filter(|(t, _)| *t == hwnd).map(|_| (s.hwnd, s.mon))).flatten()
+        else {
+            return;
+        };
+        let Some(tb) = taskbar_state(hwnd, mon) else { return };
+        if tb.shown {
+            reveal_at(i, h);
+        } else {
+            unsafe {
+                let delay = read_at(i, |s| s.look.auto_hide_delay_ms).unwrap_or(600);
+                SetTimer(Some(h), TIMER_HIDE_DELAY, delay.clamp(1, 3000), None);
+            }
+        }
+    });
+}
+
+/// Brings one auto-hidden bar back.
+fn reveal_at(index: usize, h: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(h), TIMER_HIDE_DELAY);
+    }
+    let start = with_at(index, |s| std::mem::replace(&mut s.hide_target, 0.0) != 0.0 || s.hide > 0.0).unwrap_or(false);
+    if start {
+        with_at(index, |s| s.hide_last = std::time::Instant::now());
+        unsafe {
+            SetTimer(Some(h), TIMER_HIDE_ANIM, 10, None);
+        }
+    }
 }
 
 // ------------------------------------------------------- full-screen apps
@@ -638,7 +785,11 @@ fn hide_now(h: HWND) {
         pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
     })
     .unwrap_or(false);
-    if busy || over || flyout::is_open() {
+    // Beside a hiding taskbar that is showing: they go together.
+    let taskbar_up = read(|s| s.beside.map(|(t, _)| (t, s.mon)))
+        .flatten()
+        .is_some_and(|(t, mon)| taskbar_state(t, mon).is_some_and(|tb| tb.shown));
+    if busy || over || taskbar_up || flyout::is_open() {
         schedule_hide();
         return;
     }
@@ -681,14 +832,31 @@ fn present_frame_at(index: usize) {
     let Some(what) = read_at(index, |s| {
         let across = if s.edge.vertical() { ui::rect_w(&s.win) } else { ui::rect_h(&s.win) };
         let reveal = scale(autohide::REVEAL_DIP, s.dpi);
-        let ((dx, dy), alpha) = autohide::placement(s.look.auto_hide, s.hide, s.edge, across, reveal);
+        let ((dx, dy), alpha) = match s.beside {
+            // Beside a hiding taskbar: slides into the taskbar's place, and
+            // the window goes once there (see below), leaving the edge free.
+            Some((_, gap)) => autohide::placement(s.look.auto_hide, s.hide, s.edge, gap, 0),
+            None => autohide::placement(s.look.auto_hide, s.hide, s.edge, across, reveal),
+        };
+        let gone = s.beside.is_some() && s.hide >= 1.0;
         // The picture is shared, not copied: an `Rc` costs a counter, where
         // cloning the pixmap would cost the whole bar every frame.
-        (s.frame.clone(), s.hwnd, s.win, s.backdrop, (dx, dy), alpha)
+        (s.frame.clone(), s.hwnd, s.win, s.backdrop, (dx, dy), alpha, (gone, s.full_screen))
     }) else {
         return;
     };
-    let (frame, hwnd, win, backdrop, (dx, dy), alpha) = what;
+    let (frame, hwnd, win, backdrop, (dx, dy), alpha, (gone, full_screen)) = what;
+    // Hidden beside a hiding taskbar, the window is off the screen entirely:
+    // a line of it at the edge would sit on the taskbar's own. (A full-screen
+    // app has it hidden anyway, and `fullscreen_check` brings it back.)
+    if !full_screen {
+        let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+        if visible == gone {
+            unsafe {
+                let _ = ShowWindow(hwnd, if gone { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            }
+        }
+    }
     let Some(pix) = frame else { return };
     {
         let s = Placed { hwnd, win, backdrop };
@@ -760,6 +928,7 @@ pub fn destroy() {
         discard(s);
     }
     ACTIVE.with(|a| a.set(0));
+    watch_taskbars();
 }
 
 /// Explorer restarted: its AppBar list is gone, so register again.
@@ -1244,6 +1413,12 @@ fn reposition_at(index: usize) {
     });
     let mut abd = appbar_data(h);
     let edge = setting.resolve(taskbar_edge(h));
+    let beside = if auto_hide_on_at(index) {
+        hiding_taskbar_on(monitor).filter(|(_, tb)| tb.edge == edge).map(|(t, tb)| (t, tb.thickness))
+    } else {
+        None
+    };
+    with_at(index, |s| s.beside = beside);
 
     // An auto-hiding bar doesn't keep screen space: windows go under it.
     let reserve = reserve && !auto_hide_on_at(index);
@@ -1277,8 +1452,12 @@ fn reposition_at(index: usize) {
             work
         };
         // Auto-hiding: at the screen's own edge (over the Windows taskbar
-        // while shown), so hiding leaves just a line at the very edge.
-        band(if auto_hide_on_at(index) { monitor } else { work }, edge, thickness)
+        // while shown), so hiding leaves just a line at the very edge —
+        // unless that taskbar hides itself too: then just inside it.
+        match beside {
+            Some((_, gap)) => band(inset(monitor, edge, gap), edge, thickness),
+            None => band(if auto_hide_on_at(index) { monitor } else { work }, edge, thickness),
+        }
     };
     let dpi_changed = with_at(index, |s| {
         s.edge = edge;
@@ -1306,6 +1485,7 @@ fn reposition_at(index: usize) {
         );
     }
     REPOSITIONING.with(|r| r.set(false));
+    watch_taskbars();
     let icons_missing = read_at(index, |s| s.icons.is_empty() && !s.items.is_empty()).unwrap_or(false);
     if dpi_changed || icons_missing {
         refresh_at(index);
