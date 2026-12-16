@@ -40,6 +40,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteObject, EndPaint, FillRect,
     GetMonitorInfoW, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
@@ -55,16 +56,17 @@ use windows::Win32::UI::Shell::{
     DragFinish, DragQueryFileW, HDROP, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, EVENT_OBJECT_LOCATIONCHANGE,
-    FindWindowExW, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongW,
-    GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, InsertMenuW, IsIconic, IsWindowVisible, KillTimer,
-    MA_NOACTIVATE, MF_BYPOSITION, MF_GRAYED, MF_SEPARATOR, MF_STRING, OBJID_WINDOW, PostMessageW, RegisterClassW,
-    SM_CXDRAG, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN,
-    TRACK_POPUP_MENU_FLAGS, TrackPopupMenuEx, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CAPTURECHANGED,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETOBJECT, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CAPTION,
-    WS_EX_ACCEPTFILES, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
+    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, EVENT_OBJECT_CLOAKED,
+    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_UNCLOAKED, FindWindowExW, GWL_STYLE, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST,
+    InsertMenuW, IsIconic, IsWindow, IsWindowVisible, KillTimer, MA_NOACTIVATE, MF_BYPOSITION, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, OBJID_WINDOW, PostMessageW, RegisterClassW, SM_CXDRAG, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+    TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, TRACK_POPUP_MENU_FLAGS, TrackPopupMenuEx, WINDOW_EX_STYLE,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND,
+    WM_GETOBJECT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_ACCEPTFILES, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{PCWSTR, w};
 
@@ -507,14 +509,16 @@ fn auto_hide_on_at(index: usize) -> bool {
 // taskbar up, and goes again with it. Windows has no supported way to bring
 // its hidden taskbar up, so it is always that way round.
 
-/// The Windows taskbar on the monitor at `mon`, if it is set to hide itself:
-/// its window, and where it is.
-fn hiding_taskbar_on(mon: RECT) -> Option<(HWND, autohide::Taskbar)> {
+/// Whether the Windows taskbar is set to hide itself (one setting for
+/// every screen's).
+fn taskbar_hides_itself() -> bool {
     let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, ..Default::default() };
     let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut abd) } as u32;
-    if state & ABS_AUTOHIDE == 0 {
-        return None;
-    }
+    state & ABS_AUTOHIDE != 0
+}
+
+/// The Windows taskbar on the monitor at `mon`: its window, and where it is.
+fn taskbar_on_screen(mon: RECT) -> Option<(HWND, autohide::Taskbar)> {
     for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
         let mut after: Option<HWND> = None;
         while let Ok(h) = unsafe { FindWindowExW(None, after, class, PCWSTR::null()) } {
@@ -528,10 +532,22 @@ fn hiding_taskbar_on(mon: RECT) -> Option<(HWND, autohide::Taskbar)> {
 }
 
 /// Where taskbar window `h` is, read against the monitor at `mon`.
+///
+/// Windows 10 hides its taskbar by moving it past the edge. Windows 11
+/// leaves it where it is and has DWM *cloak* it (still there, not drawn),
+/// so a cloaked taskbar counts as hidden whatever its place says.
 fn taskbar_state(h: HWND, mon: RECT) -> Option<autohide::Taskbar> {
     let mut r = RECT::default();
     unsafe { GetWindowRect(h, &mut r) }.ok()?;
-    autohide::taskbar_on(rect_tuple(r), rect_tuple(mon))
+    let mut tb = autohide::taskbar_on(rect_tuple(r), rect_tuple(mon))?;
+    let mut cloaked = 0u32;
+    let read = unsafe {
+        DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, std::mem::size_of::<u32>() as u32)
+    };
+    if read.is_ok() && cloaked != 0 {
+        tb.shown = false;
+    }
+    Some(tb)
 }
 
 /// `r` with `by` pixels taken off its `edge` side.
@@ -545,9 +561,10 @@ fn inset(r: RECT, edge: Edge, by: i32) -> RECT {
 }
 
 thread_local! {
-    /// The hook watching the taskbars move, and Explorer's process it
-    /// watches (a new Explorer is a new process, so a new hook).
-    static TASKBAR_HOOK: Cell<Option<(HWINEVENTHOOK, u32)>> = const { Cell::new(None) };
+    /// The hooks watching the taskbars move (Windows 10) and be cloaked or
+    /// uncloaked (Windows 11), and Explorer's process they watch (a new
+    /// Explorer is a new process, so new hooks).
+    static TASKBAR_HOOK: Cell<Option<([HWINEVENTHOOK; 2], u32)>> = const { Cell::new(None) };
 }
 
 /// Watches the Windows taskbars move while any bar sits beside one, and
@@ -563,29 +580,34 @@ fn watch_taskbars() {
     if current.map(|(_, p)| p) == pid {
         return;
     }
-    if let Some((hook, _)) = current {
-        unsafe {
-            let _ = UnhookWinEvent(hook);
+    if let Some((hooks, _)) = current {
+        for hook in hooks {
+            unsafe {
+                let _ = UnhookWinEvent(hook);
+            }
         }
     }
     let new = pid.filter(|&p| p != 0).and_then(|pid| {
-        let hook = unsafe {
-            SetWinEventHook(
-                EVENT_OBJECT_LOCATIONCHANGE,
-                EVENT_OBJECT_LOCATIONCHANGE,
-                None,
-                Some(taskbar_event),
-                pid,
-                0,
-                WINEVENT_OUTOFCONTEXT,
-            )
-        };
-        (!hook.is_invalid()).then_some((hook, pid))
+        let hook =
+            |from, to| unsafe { SetWinEventHook(from, to, None, Some(taskbar_event), pid, 0, WINEVENT_OUTOFCONTEXT) };
+        let hooks = [
+            hook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+            hook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ];
+        if hooks.iter().any(|h| h.is_invalid()) {
+            for h in hooks.into_iter().filter(|h| !h.is_invalid()) {
+                unsafe {
+                    let _ = UnhookWinEvent(h);
+                }
+            }
+            return None;
+        }
+        Some((hooks, pid))
     });
     TASKBAR_HOOK.with(|h| h.set(new));
 }
 
-/// Something in Explorer moved. Arrives on this thread, through its message
+/// Something in Explorer moved, or was cloaked or uncloaked. Arrives on this thread, through its message
 /// loop (`WINEVENT_OUTOFCONTEXT`).
 unsafe extern "system" fn taskbar_event(
     _hook: HWINEVENTHOOK,
@@ -1413,8 +1435,13 @@ fn reposition_at(index: usize) {
     });
     let mut abd = appbar_data(h);
     let edge = setting.resolve(taskbar_edge(h));
-    let beside = if auto_hide_on_at(index) {
-        hiding_taskbar_on(monitor).filter(|(_, tb)| tb.edge == edge).map(|(t, tb)| (t, tb.thickness))
+    let beside = if auto_hide_on_at(index) && taskbar_hides_itself() {
+        match taskbar_on_screen(monitor) {
+            Some((t, tb)) => (tb.edge == edge).then_some((t, tb.thickness)),
+            // Part-way through showing or hiding, the taskbar's window can be
+            // where no edge accounts for it: keep to the last reading.
+            None => read_at(index, |s| s.beside).flatten().filter(|(t, _)| unsafe { IsWindow(Some(*t)) }.as_bool()),
+        }
     } else {
         None
     };

@@ -569,7 +569,9 @@ and drag: a see-through copy of its icon follows the pointer.
   screen edge, so it can't take the pointer away from the taskbar. When
   Windows brings its taskbar up, the bar appears just above it, and it goes
   again once the taskbar has gone and the pointer has left the bar. It works
-  per screen, with each bar following the taskbar on its own screen. There is
+  per screen, with each bar following the taskbar on its own screen, on both
+  Windows 10, which slides its taskbar off the edge, and Windows 11, which
+  leaves it in place and makes it invisible. There is
   nothing to set up; the bar hotkey still shows the bar on its own. Each frame
   of the slide or fade
   moves or fades the last drawing of the bar; nothing is redrawn. *Never*
