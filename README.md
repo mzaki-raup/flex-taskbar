@@ -571,7 +571,10 @@ and drag: a see-through copy of its icon follows the pointer.
   again once the taskbar has gone and the pointer has left the bar. It works
   per screen, with each bar following the taskbar on its own screen, on both
   Windows 10, which slides its taskbar off the edge, and Windows 11, which
-  leaves it in place and makes it invisible. There is
+  leaves it in place and makes it invisible. The bar starts its *Hide after*
+  delay once the Windows taskbar has hidden, so with the default 600 ms it
+  goes about half a second later; set *Hide after* to 0 (or up to about 100)
+  to have both disappear together. There is
   nothing to set up; the bar hotkey still shows the bar on its own. Each frame
   of the slide or fade
   moves or fades the last drawing of the bar; nothing is redrawn. *Never*
