@@ -564,7 +564,19 @@ and drag: a see-through copy of its icon follows the pointer.
   its menu is open or an icon is being dragged, and comes back by itself
   for the bar hotkey. An auto-hiding bar doesn't reserve screen space and
   docks against the screen's own edge, so when shown it lies over the
-  Windows taskbar rather than above it. Each frame of the slide or fade
+  Windows taskbar rather than above it. The exception is a Windows taskbar on
+  the same edge that is set to hide itself too. Then the bar keeps clear of the
+  screen edge, so it can't take the pointer away from the taskbar. When
+  Windows brings its taskbar up, the bar appears just above it, and it goes
+  again once the taskbar has gone and the pointer has left the bar. It works
+  per screen, with each bar following the taskbar on its own screen, on both
+  Windows 10, which slides its taskbar off the edge, and Windows 11, which
+  leaves it in place and makes it invisible. The bar starts its *Hide after*
+  delay once the Windows taskbar has hidden, so with the default 600 ms it
+  goes about half a second later; set *Hide after* to 0 (or up to about 100)
+  to have both disappear together. There is
+  nothing to set up; the bar hotkey still shows the bar on its own. Each frame
+  of the slide or fade
   moves or fades the last drawing of the bar; nothing is redrawn. *Never*
   means the bar never hides itself: the only thing that still takes it off
   the screen is a genuine full-screen app on its monitor, as above.
@@ -1333,7 +1345,9 @@ The 209 unit tests cover:
 - auto-hide: the slide and fade stepping towards their target and never
   past it, where the bar goes on each edge (leaving the 2-pixel line) and
   how opaque it is part-way, and Fade waiting off screen at full opacity so
-  the line still catches the pointer
+  the line still catches the pointer, and reading the Windows taskbar's
+  window: which edge of which screen it is on, how thick it is, and whether
+  an auto-hidden one is showing
 - full-screen apps: a frameless window covering a monitor counting as full
   screen (including one reporting a rectangle a little larger than the
   monitor), a framed one covering the same monitor not counting however

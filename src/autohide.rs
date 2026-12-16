@@ -60,9 +60,76 @@ pub fn full_screen_on(win: (i32, i32, i32, i32), mon: (i32, i32, i32, i32), fram
     !framed && win.0 <= mon.0 && win.1 <= mon.1 && win.2 >= mon.2 && win.3 >= mon.3
 }
 
+/// A Windows taskbar, as its window says: the edge of its monitor it sits
+/// on, how thick it is when showing, and whether it is showing now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Taskbar {
+    pub edge: Edge,
+    pub thickness: i32,
+    pub shown: bool,
+}
+
+/// Reads a Windows taskbar window at `tb` against the monitor at `mon` (both
+/// `(left, top, right, bottom)` in virtual-screen pixels). `None` when the
+/// window isn't a bar along one of that monitor's edges: another monitor's
+/// taskbar, or one that is minimised away.
+///
+/// A taskbar set to hide itself keeps its size and is moved out past the
+/// edge, leaving a line or so on screen to catch the pointer; it counts as
+/// shown once most of it is back on the monitor.
+pub fn taskbar_on(tb: (i32, i32, i32, i32), mon: (i32, i32, i32, i32)) -> Option<Taskbar> {
+    let (w, h) = (tb.2 - tb.0, tb.3 - tb.1);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let horizontal = w >= h;
+    // Along the bar it must lie on this monitor, across it hug an edge.
+    let along = if horizontal { tb.0 < mon.2 && tb.2 > mon.0 } else { tb.1 < mon.3 && tb.3 > mon.1 };
+    if !along {
+        return None;
+    }
+    let thickness = if horizontal { h } else { w };
+    let (near, far, start, end) = if horizontal { (tb.1, tb.3, mon.1, mon.3) } else { (tb.0, tb.2, mon.0, mon.2) };
+    // How much of it is on the monitor, across the bar.
+    let on = (far.min(end) - near.max(start)).max(0);
+    let edge = if far >= end && near >= end - thickness && near <= end {
+        if horizontal { Edge::Bottom } else { Edge::Right }
+    } else if near <= start && far <= start + thickness && far >= start {
+        if horizontal { Edge::Top } else { Edge::Left }
+    } else {
+        return None;
+    };
+    Some(Taskbar { edge, thickness, shown: on * 2 > thickness })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_the_windows_taskbar() {
+        let mon = (0, 0, 1920, 1080);
+        let shown = |edge, thickness| Some(Taskbar { edge, thickness, shown: true });
+        let hidden = |edge, thickness| Some(Taskbar { edge, thickness, shown: false });
+        assert_eq!(taskbar_on((0, 1032, 1920, 1080), mon), shown(Edge::Bottom, 48));
+        // Auto-hidden: moved down, two pixels left on screen.
+        assert_eq!(taskbar_on((0, 1078, 1920, 1126), mon), hidden(Edge::Bottom, 48));
+        // Under half-way through sliding in.
+        assert_eq!(taskbar_on((0, 1060, 1920, 1108), mon), hidden(Edge::Bottom, 48));
+        assert_eq!(taskbar_on((0, 1040, 1920, 1088), mon), shown(Edge::Bottom, 48));
+        assert_eq!(taskbar_on((0, 0, 1920, 40), mon), shown(Edge::Top, 40));
+        assert_eq!(taskbar_on((0, -38, 1920, 2), mon), hidden(Edge::Top, 40));
+        assert_eq!(taskbar_on((0, 0, 62, 1080), mon), shown(Edge::Left, 62));
+        assert_eq!(taskbar_on((1918, 0, 1980, 1080), mon), hidden(Edge::Right, 62));
+        // A second monitor to the right, and one below: not this one's.
+        assert_eq!(taskbar_on((1920, 1032, 3840, 1080), mon), None);
+        assert_eq!(taskbar_on((0, 2112, 1920, 2160), mon), None);
+        // Not along an edge, or empty.
+        assert_eq!(taskbar_on((0, 500, 1920, 548), mon), None);
+        assert_eq!(taskbar_on((0, 0, 0, 0), mon), None);
+        // A monitor whose own top-left isn't (0, 0).
+        assert_eq!(taskbar_on((-1280, 976, 0, 1024), (-1280, 0, 0, 1024)), shown(Edge::Bottom, 48));
+    }
 
     #[test]
     fn stepping() {
